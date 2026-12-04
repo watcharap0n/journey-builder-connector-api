@@ -88,7 +88,7 @@ def test_workspace_column_retains_null_for_existing_rows_and_decimal_check() -> 
     assert any(
         isinstance(constraint, CheckConstraint)
         and "app_id" in str(constraint.sqltext)
-        and "^[0-9]+$" in str(constraint.sqltext)
+        and "^[a-z0-9]+$" in str(constraint.sqltext)
         and constraint.name == "ck_workspace_workspace_app_id_decimal"
         for constraint in Workspace.__table__.constraints
     )

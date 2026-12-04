@@ -6,8 +6,8 @@ this revision records it for the connector schema and is safe to run either way.
 
 from alembic import op
 
-revision = "010_workspace_app_id_letters"
-down_revision = "009_retail_dataset_types"
+revision = "011_workspace_app_id_letters"
+down_revision = "010_stock_dataset_type"
 branch_labels = None
 depends_on = None
 

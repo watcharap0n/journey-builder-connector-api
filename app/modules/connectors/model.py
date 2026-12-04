@@ -29,7 +29,7 @@ class Workspace(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("slug", name="uq_workspace_slug"),
         CheckConstraint(
-            "app_id IS NULL OR (app_id ~ '^[0-9]+$' AND length(app_id) <= 97)",
+            "app_id IS NULL OR (app_id ~ '^[a-z0-9]+$' AND length(app_id) <= 97)",
             name="workspace_app_id_decimal",
         ),
         {"schema": "platform"},

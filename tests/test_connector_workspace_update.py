@@ -117,3 +117,19 @@ async def test_patch_workspace_rejects_invalid_payload(payload: dict[str, object
         response = await client.patch(f"/api/v1/workspaces/{key}", json=payload)
     assert response.status_code == 422
     assert session.commits == 0
+
+
+def test_workspace_app_id_accepts_lowercase_letters_and_rejects_uppercase():
+    from pydantic import ValidationError
+
+    from app.modules.connectors.schemas import WorkspaceAppUpdate, WorkspaceCreate
+
+    assert WorkspaceAppUpdate(app_id="thde24sjzbjfj").app_id == "thde24sjzbjfj"
+    assert WorkspaceCreate(slug="glue", name="Glue", app_id="l123abc").app_id == "l123abc"
+    assert WorkspaceAppUpdate(app_id="00042").app_id == "00042"
+    for bad in ("L123abc", "abc-1", "", "a b"):
+        try:
+            WorkspaceAppUpdate(app_id=bad)
+        except ValidationError:
+            continue
+        raise AssertionError(f"{bad!r} should be rejected")

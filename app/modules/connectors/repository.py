@@ -135,6 +135,31 @@ class ConnectorRepository:
     async def get_workspace(self, workspace_id: uuid.UUID) -> Workspace | None:
         return await self.session.get(Workspace, workspace_id)
 
+    async def main_workspace(self, app_id: str) -> Workspace | None:
+        """The app's workspace with the most datasets, then connections, then the oldest."""
+
+        def size(model: type[ConnectorDataset] | type[ConnectorConnection]) -> Any:
+            return (
+                select(func.count())
+                .select_from(model)
+                .where(model.workspace_id == Workspace.workspace_id)
+                .scalar_subquery()
+                .desc()
+            )
+
+        result = await self.session.scalars(
+            select(Workspace)
+            .where(Workspace.app_id == app_id, Workspace.is_active)
+            .order_by(
+                size(ConnectorDataset),
+                size(ConnectorConnection),
+                Workspace.created_at,
+                Workspace.workspace_id,
+            )
+            .limit(1)
+        )
+        return result.first()
+
     async def list_connections(self, workspace_id: uuid.UUID) -> Sequence[ConnectorConnection]:
         result = await self.session.scalars(
             select(ConnectorConnection)

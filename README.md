@@ -91,6 +91,11 @@ decimal string** (for example `"00042"`, distinct from `"42"`). No connector
 Bearer credential is required; `app_id` is passed through the existing connector
 pipeline as in the upload path.
 
+An app has one workspace. When the app already has an active one, the same
+request returns that workspace (201, its own `slug` and `name`) and creates
+nothing: the one with the most datasets, then connections, then the oldest.
+`409 workspace slug already exists` now only means another app uses the slug.
+
 The sync requires a workspace app and binds it to its newly allocated
 ingestion batch before dispatch. The connector worker and the database enforce
 the workspace/connection/physical-source/batch lineage through raw, current,

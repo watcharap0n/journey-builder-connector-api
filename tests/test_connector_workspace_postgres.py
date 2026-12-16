@@ -1,5 +1,6 @@
 """Opt-in API + Alembic verification on disposable local PostgreSQL (port 55441)."""
 
+import asyncio
 import importlib.util
 import os
 import uuid
@@ -18,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.session import get_db_session
 from app.main import create_app
+from app.modules.connectors.schemas import WorkspaceCreate
+from app.modules.connectors.service import create_workspace
 
 pytestmark = pytest.mark.skipif(
     os.getenv("CDP_CONNECTOR_APP_PG_TESTS") != "1", reason="opt-in local PostgreSQL integration"
@@ -71,6 +74,7 @@ async def db() -> AsyncIterator[tuple[object, AsyncSession]]:
 
 async def test_workspace_migration_and_http_round_trip(db: tuple[object, AsyncSession]) -> None:
     _, session = db
+    await _content_tables(session)
     app = create_app()
     app.dependency_overrides[get_db_session] = lambda: session
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -95,30 +99,101 @@ async def test_workspace_migration_and_http_round_trip(db: tuple[object, AsyncSe
     assert names == ["ck_workspace_workspace_app_id_decimal"]
 
 
-async def test_duplicate_workspace_slug_returns_conflict_and_preserves_existing_row(
+async def _content_tables(session: AsyncSession) -> None:
+    await session.execute(text("CREATE SCHEMA connector"))
+    for table in ("connection", "dataset"):
+        await session.execute(text(f"CREATE TABLE connector.{table} (workspace_id uuid NOT NULL)"))
+    await session.commit()
+
+
+async def _add_workspace(
+    session: AsyncSession,
+    slug: str,
+    app_id: str,
+    *,
+    age: int,
+    datasets: int = 0,
+    active: bool = True,
+) -> str:
+    key = uuid.uuid4()
+    await session.execute(
+        text("""INSERT INTO platform.workspace
+                (workspace_id, slug, name, app_id, is_active, created_at)
+                VALUES (:key, :slug, :slug, :app, :active, now() - make_interval(days => :age))"""),
+        {"key": key, "slug": slug, "app": app_id, "active": active, "age": age},
+    )
+    for _ in range(datasets):
+        await session.execute(
+            text("INSERT INTO connector.dataset (workspace_id) VALUES (:key)"), {"key": key}
+        )
+    await session.commit()
+    return str(key)
+
+
+async def test_create_returns_the_workspace_the_app_already_has(
     db: tuple[object, AsyncSession],
 ) -> None:
     _, session = db
+    await _content_tables(session)
     app = create_app()
     app.dependency_overrides[get_db_session] = lambda: session
-    payload = {
-        "slug": "postgres-connector-poc-13",
-        "name": "PostgreSQL Connector POC",
-        "app_id": "456",
-    }
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        first = await client.post("/api/v1/workspaces", json=payload)
-        assert first.status_code == 201, first.text
-        repeated = await client.post("/api/v1/workspaces", json=payload)
-        assert repeated.status_code == 409, repeated.text
-        assert repeated.json() == {"detail": "workspace slug already exists"}
-        existing = await client.get(f"/api/v1/workspaces/{first.json()['workspace_id']}")
-        assert existing.status_code == 200
-        assert existing.json()["app_id"] == "456"
-        another = await client.post(
-            "/api/v1/workspaces", json={**payload, "slug": "another-postgres-poc"}
+        async def create(slug: str, app_id: str) -> tuple[int, dict[str, str]]:
+            response = await client.post(
+                "/api/v1/workspaces", json={"slug": slug, "name": slug, "app_id": app_id}
+            )
+            return response.status_code, response.json()
+
+        status, first = await create("buzzcdp-456", "456")
+        assert status == 201
+        for slug in ("buzzcdp-456", "buzzcdp-456-1a2b3c4d"):
+            assert await create(slug, "456") == (201, first)
+        # A slug taken by another app is still a conflict.
+        assert await create("buzzcdp-456", "457") == (
+            409, {"detail": "workspace slug already exists"}
         )
-        assert another.status_code == 201, another.text
+        assert await session.scalar(text("SELECT count(*) FROM platform.workspace")) == 1
+
+
+async def test_create_picks_the_used_workspace_then_the_oldest(
+    db: tuple[object, AsyncSession],
+) -> None:
+    _, session = db
+    await _content_tables(session)
+    await _add_workspace(session, "empty-oldest", "7", age=30)
+    used = await _add_workspace(session, "used", "7", age=10, datasets=2)
+    await _add_workspace(session, "used-less", "7", age=20, datasets=1)
+    await _add_workspace(session, "switched-off", "7", age=40, datasets=9, active=False)
+    oldest = await _add_workspace(session, "both-empty-old", "8", age=5)
+    await _add_workspace(session, "both-empty-new", "8", age=1)
+    await _add_workspace(session, "only-switched-off", "9", age=5, active=False)
+    app = create_app()
+    app.dependency_overrides[get_db_session] = lambda: session
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        got = {}
+        for app_id in ("7", "8", "9"):
+            response = await client.post(
+                "/api/v1/workspaces",
+                json={"slug": f"new-{app_id}", "name": "New", "app_id": app_id},
+            )
+            assert response.status_code == 201, response.text
+            got[app_id] = response.json()
+    assert got["7"]["workspace_id"] == used
+    assert got["8"]["workspace_id"] == oldest
+    assert got["9"]["slug"] == "new-9"
+
+
+async def test_two_creates_at_once_make_one_workspace(db: tuple[AsyncEngine, AsyncSession]) -> None:
+    engine, session = db
+    await _content_tables(session)
+
+    async def create(slug: str) -> uuid.UUID:
+        async with AsyncSession(engine, expire_on_commit=False) as own:
+            payload = WorkspaceCreate(slug=slug, name="Same app", app_id="77")
+            return (await create_workspace(own, payload)).workspace_id
+
+    keys = await asyncio.gather(*(create(f"same-{n}") for n in range(5)))
+    assert len(set(keys)) == 1
 
 
 async def test_workspace_migration_refuses_downgrade_while_connector_lineage_installed(

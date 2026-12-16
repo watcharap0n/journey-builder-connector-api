@@ -193,6 +193,16 @@ def _outbox(
 
 
 async def create_workspace(session: AsyncSession, payload: WorkspaceCreate) -> Workspace:
+    """One active workspace per app: an app that has one gets it back, whatever slug was asked."""
+    # Two requests for a new app at the same moment must not both create one.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('workspace:' || :app_id, 0))"),
+        {"app_id": payload.app_id},
+    )
+    existing = await ConnectorRepository(session).main_workspace(payload.app_id)
+    if existing is not None:
+        await session.commit()
+        return existing
     workspace = Workspace(slug=payload.slug, name=payload.name, app_id=payload.app_id)
     session.add(workspace)
     try:

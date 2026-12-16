@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -51,6 +52,12 @@ async def test_post_workspace_without_auth_persists_and_get_returns_literal_app_
             if row.workspace_id is None:
                 row.workspace_id = uuid.uuid4()
             self.workspaces[row.workspace_id] = row
+
+        async def execute(self, *_args: object) -> None:
+            pass  # the per-app lock
+
+        async def scalars(self, _query: object) -> SimpleNamespace:
+            return SimpleNamespace(first=lambda: None)  # the app has no workspace yet
 
         async def commit(self) -> None:
             pass
